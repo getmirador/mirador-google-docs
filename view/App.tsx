@@ -1,17 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AppDocumentState } from "../mirador/api.ts";
 import { findParagraph, type Change, type GoogleDoc, type GoogleSuggestion, type List, type ParagraphStyle, type Post, type Snapshot, type TextStyle, type Thread } from "../shared/document.ts";
-import { boxOperations, changeSummary, changesText, formatOf, pendingDecisionOn, shownStyled, type BoxRequest } from "../shared/operations.ts";
+import { boxOperations, changeSummary, changesText, formatOf, pendingDecisionOn, shownParagraph, shownStyled, type BoxRequest } from "../shared/operations.ts";
 import { SIGN_IN, signingInFixes } from "../shared/sign-in.ts";
 import { writtenChange } from "../shared/write.ts";
-import { Doc, selectionIn, type Selected, type SelectedPart } from "./Doc.tsx";
+import { displayOfChange, formatReadAt, headingsOf, nextAfterDrop, pendingRepliesOn, type DocHeading } from "./display.ts";
+import { Doc, selectionIn, type FormatShortcut, type Selected, type SelectedPart } from "./Doc.tsx";
 
 const mirador = () => window.mirador;
 
 /** A phone or a tablet: the doc reads first and types after Edit, and its boxes sit at the bottom, clear of the keyboard and the selection handles. */
 const touchScreen = matchMedia("(pointer: coarse)").matches;
 
-/** Whether the view is as narrow as Mirador's canvas panel often is beside the chat, or a phone. */
+/** Whether the view is as narrow as a compact canvas panel or a phone. */
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
   useEffect(() => {
@@ -23,7 +24,7 @@ function useNarrow() {
   return narrow;
 }
 
-const NARROW = "(max-width: 900px)";
+const NARROW = "(max-width: 720px)";
 
 /** How much of the page the on-screen keyboard covers: Chrome and iOS keep the page's height and shrink only what shows of it. */
 function useKeyboardHeight() {
@@ -40,6 +41,19 @@ function useKeyboardHeight() {
   }, []);
 }
 
+/** Places a floating popover inside the doc column, flipping above the anchor when near the viewport bottom. */
+function popoverCoords(rect: DOMRect, docArea: RefObject<HTMLDivElement | null>, width: number, estimatedHeight: number, gap = 6): { top: number; left: number } {
+  const docRect = docArea.current?.getBoundingClientRect();
+  const minLeft = docRect ? Math.max(8, docRect.left + window.scrollX) : 8;
+  const maxRight = docRect ? Math.min(window.innerWidth - 8, docRect.right + window.scrollX) : window.innerWidth - 8;
+  const maxLeft = Math.max(minLeft, maxRight - width);
+  const left = Math.max(minLeft, Math.min(rect.left + window.scrollX, maxLeft));
+  const fitsBelow = rect.bottom + gap + estimatedHeight <= window.innerHeight - 12;
+  const fitsAbove = rect.top - gap - estimatedHeight >= 60;
+  const top = fitsBelow || !fitsAbove ? rect.bottom + window.scrollY + gap : rect.top + window.scrollY - gap - estimatedHeight;
+  return { top: Math.max(8, top), left };
+}
+
 const SignInButton = ({ disabled = false }: { disabled?: boolean }) => (
   <button disabled={disabled} onClick={() => mirador().run("sign-in")}>
     {SIGN_IN}
@@ -52,42 +66,94 @@ const ReadButton = ({ disabled, again }: { disabled: boolean; again: boolean }) 
   </button>
 );
 
-function TaskLine({ state }: { state: AppDocumentState<GoogleDoc> }) {
+function TaskLine({
+  state,
+  dismissedRunId,
+  onDismiss,
+}: {
+  state: AppDocumentState<GoogleDoc>;
+  dismissedRunId: number | null;
+  onDismiss(runId: number): void;
+}) {
   const { task, problem } = state;
   if (problem) return <p className="problem">The file can't be read: {problem}</p>;
   if (!task) return null;
+  if (task.state !== "running" && task.runId === dismissedRunId) return null;
   if (task.state === "running")
     return (
-      <p className="task">
-        {task.text ?? task.title}… <button onClick={() => mirador().stopTask()}>Stop</button>
-      </p>
+      <div className="task running">
+        <div className="task-row">
+          <span>{task.text ?? task.title}…</span>
+          <button onClick={() => mirador().stopTask()}>Stop</button>
+        </div>
+        <div className="progress-track" role="progressbar" aria-valuenow={task.done !== null ? Math.round(task.done * 100) : undefined}>
+          <div className={task.done !== null ? "progress-fill" : "progress-fill indeterminate"} style={task.done !== null ? { width: `${Math.round(task.done * 100)}%` } : undefined} />
+        </div>
+      </div>
     );
-  if (task.state === "failed" && task.name === "push" && task.author.kind === "agent") return <p className="task">The agent asked to send the changes. Look them over, then press Send.</p>;
+  const dismiss = (
+    <button className="dismiss" aria-label="Dismiss" onClick={() => onDismiss(task.runId)}>
+      ×
+    </button>
+  );
+  if (task.state === "failed" && task.name === "push" && task.author.kind === "agent")
+    return (
+      <div className="task-banner">
+        <p className="task">The agent asked to send the changes. Look them over, then press Send.</p>
+        {dismiss}
+      </div>
+    );
   if (task.state === "failed")
     return (
-      <p className="problem">
-        {task.problem}
-        {state.document.snapshot && signingInFixes(task.problem ?? "") && (
-          <>
-            {" "}
-            <SignInButton />
-          </>
-        )}
-      </p>
+      <div className="task-banner problem-banner">
+        <p className="problem">
+          {task.problem}
+          {state.document.snapshot && signingInFixes(task.problem ?? "") && (
+            <>
+              {" "}
+              <SignInButton />
+            </>
+          )}
+        </p>
+        {dismiss}
+      </div>
     );
-  if (task.state === "done") return <p className="task done">{task.summary}</p>;
-  return <p className="task">{task.title}: stopped.</p>;
+  if (task.state === "done")
+    return (
+      <div className="task-banner">
+        <p className="task done">{task.summary}</p>
+        {dismiss}
+      </div>
+    );
+  return (
+    <div className="task-banner">
+      <p className="task">{task.title}: stopped.</p>
+      {dismiss}
+    </div>
+  );
 }
 
 /** Before the doc is read, what reading it needs is in sight, not in the ⋮ menu. */
-function LinkForm({ busy }: { busy: boolean }) {
+function LinkForm({ busy, onLink }: { busy: boolean; onLink(url: string): void }) {
   const [url, setUrl] = useState("");
+  const submit = () => {
+    const trimmed = url.trim();
+    if (trimmed) onLink(trimmed);
+  };
   return (
     <div className="empty">
       <p>No doc yet. Paste a Google Docs address, or ask the agent to open one.</p>
       <div className="row">
-        <input aria-label="Google Docs address" placeholder="https://docs.google.com/document/d/…" value={url} onChange={(event) => setUrl(event.target.value)} />
-        <button disabled={!url.trim()} onClick={() => mirador().apply({ op: "link", url: url.trim() })}>
+        <input
+          aria-label="Google Docs address"
+          placeholder="https://docs.google.com/document/d/…"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && url.trim()) submit();
+          }}
+        />
+        <button className="primary" disabled={!url.trim() || busy} onClick={submit}>
           Link
         </button>
       </div>
@@ -132,7 +198,7 @@ function CardHead({ id, card, children }: { id: string; card: CardProps; childre
 
 const goesInDirectly = (document: GoogleDoc, change: Change) => document.directEdits && change.by === "you" && (changesText(change) || change.kind === "paragraph");
 
-function ApprovalButtons({ change }: { change: Change }) {
+function ApprovalButtons({ change, onDrop }: { change: Change; onDrop?(id: string): void }) {
   return (
     <div className="row">
       {change.approved ? (
@@ -142,25 +208,47 @@ function ApprovalButtons({ change }: { change: Change }) {
           Approve
         </button>
       )}
-      <button onClick={() => mirador().apply({ op: "drop", change: change.id })}>Drop</button>
+      <button onClick={() => (onDrop ? onDrop(change.id) : mirador().apply({ op: "drop", change: change.id }))}>Drop</button>
     </div>
   );
 }
 
-function ChangeCard({ change, direct, ...card }: { change: Change; direct: boolean } & CardProps) {
+function ChangeCard({
+  change,
+  snapshot,
+  direct,
+  onDrop,
+  ...card
+}: {
+  change: Change;
+  snapshot: Snapshot;
+  direct: boolean;
+  onDrop(id: string): void;
+} & CardProps) {
   const by = change.by === "you" ? "You" : "Agent";
+  const shown = displayOfChange(snapshot, change);
   return (
     <li className={cardClass("change", card, change.approved && "approved", change.note && "stuck")} data-change={change.id} {...hoverProps(change.id, card)}>
       <CardHead id={change.id} card={card}>
         <div className="who">
-          {change.id} · {by}
+          <span>
+            {change.id} · {by}
+          </span>
+          {shown.place && <span className="place one-line">{shown.place}</span>}
           {change.approved && <span className="badge">Approved</span>}
           {direct && <span className="badge direct">Goes in directly</span>}
         </div>
-        <div className={card.open ? "what" : "what clamped"}>{changeSummary(change)}</div>
+        {shown.diff ? (
+          <div className={card.open ? "what card-diff" : "what card-diff clamped"}>
+            {shown.diff.before && <span className="mini-del">{shown.diff.before}</span>}
+            {shown.diff.after && <span className="mini-ins">{shown.diff.after}</span>}
+          </div>
+        ) : (
+          <div className={card.open ? "what" : "what clamped"}>{shown.text}</div>
+        )}
       </CardHead>
       {change.note && <div className="note">Can't be sent: {change.note}</div>}
-      <ApprovalButtons change={change} />
+      <ApprovalButtons change={change} onDrop={onDrop} />
     </li>
   );
 }
@@ -209,7 +297,7 @@ function ReplyArea({ discussion, actions }: { discussion: Discussion; actions: R
   if (replying === null)
     return (
       <>
-        {asked && <div className="quiet">Asked the agent; its reply shows in Pending changes.</div>}
+        {asked && <div className="quiet">Asked the agent; its reply shows in To send.</div>}
         <div className="row">
           <button onClick={() => setReplying({ by: "you", text: "" })}>Reply</button>
           <button onClick={() => setReplying({ by: "agent", text: "" })}>Ask the agent to reply</button>
@@ -221,10 +309,18 @@ function ReplyArea({ discussion, actions }: { discussion: Discussion; actions: R
     <div className="reply">
       <textarea
         aria-label={replying.by === "you" ? "Reply" : "What should the reply say?"}
-        placeholder={replying.by === "agent" ? "What should the reply say? The agent writes it." : undefined}
+        placeholder={replying.by === "agent" ? "What should the reply say? The agent writes it." : "Write a reply… (⌘↵ to send)"}
         autoFocus
         value={replying.text}
         onChange={(event) => setReplying({ ...replying, text: event.target.value })}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setReplying(null);
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && words) {
+            event.preventDefault();
+            if (replying.by === "you") reply(false);
+            else void askTheAgent();
+          }
+        }}
       />
       <div className="row">
         {replying.by === "you" ? (
@@ -258,7 +354,16 @@ const Posts = ({ posts }: { posts: Post[] }) =>
 
 const repliesNote = (replies: number) => (replies === 0 ? "" : ` · ${replies} ${replies === 1 ? "reply" : "replies"}`);
 
-function ThreadCard({ thread, decision, ...card }: { thread: Thread; decision: Change | undefined } & CardProps) {
+function ThreadCard({
+  thread,
+  decision,
+  queuedReplies,
+  ...card
+}: {
+  thread: Thread;
+  decision: Change | undefined;
+  queuedReplies: Change[];
+} & CardProps) {
   const [first] = thread.posts;
   return (
     <li className={cardClass("thread", card, thread.status)} data-thread={thread.id} {...hoverProps(thread.id, card)}>
@@ -270,10 +375,17 @@ function ThreadCard({ thread, decision, ...card }: { thread: Thread; decision: C
             <span className="quiet">{repliesNote(thread.posts.length - 1)}</span>
           </div>
         )}
+        {!card.open && queuedReplies.length > 0 && <div className="decided">Reply waiting in {queuedReplies.map(({ id }) => id).join(", ")}</div>}
       </CardHead>
       {card.open && (
         <>
           <Posts posts={thread.posts} />
+          {queuedReplies.map((reply) => (
+            <div key={reply.id} className="decided">
+              {reply.by === "agent" ? "Agent reply" : "Reply"} waiting in {reply.id}
+              {!reply.approved && " (needs approval)"}
+            </div>
+          ))}
           {thread.status === "resolved" ? (
             <div className="badge">Resolved</div>
           ) : (
@@ -285,27 +397,49 @@ function ThreadCard({ thread, decision, ...card }: { thread: Thread; decision: C
   );
 }
 
-function SuggestionCard({ suggestion, ...card }: { suggestion: GoogleSuggestion } & CardProps) {
+function SuggestionCard({
+  suggestion,
+  decision,
+  queuedReplies,
+  ...card
+}: {
+  suggestion: GoogleSuggestion;
+  decision: Change | undefined;
+  queuedReplies: Change[];
+} & CardProps) {
   const decide = (op: "accept" | "reject") => mirador().apply({ op, suggestion: suggestion.id });
+  const decisionText = decision
+    ? `${decision.by === "agent" && !decision.approved ? "Agent proposed " : ""}${decision.kind === "accept" ? (decision.by === "agent" && !decision.approved ? "accepting" : "Accepted") : decision.by === "agent" && !decision.approved ? "rejecting" : "Rejected"} in ${decision.id}${decision.approved ? ", not sent yet" : ""}`
+    : null;
   return (
-    <li className={cardClass("suggestion", card)} data-suggestion={suggestion.id} {...hoverProps(suggestion.id, card)}>
+    <li className={cardClass("suggestion", card, decision?.approved && "resolved")} data-suggestion={suggestion.id} {...hoverProps(suggestion.id, card)}>
       <CardHead id={suggestion.id} card={card}>
         <div className="who">
           {suggestion.author}
           <span>{repliesNote(suggestion.posts.length)}</span>
         </div>
         <div className={card.open ? "what" : "what clamped"}>{suggestion.summary}</div>
+        {!card.open && decisionText && <div className="decided">{decisionText}</div>}
       </CardHead>
       {card.open && (
         <>
           <Posts posts={suggestion.posts} />
+          {queuedReplies.map((reply) => (
+            <div key={reply.id} className="decided">
+              {reply.by === "agent" ? "Agent reply" : "Reply"} waiting in {reply.id}
+            </div>
+          ))}
           <ReplyArea
             discussion={discussionOfSuggestion(suggestion)}
             actions={
-              <>
-                <button onClick={() => decide("accept")}>Accept</button>
-                <button onClick={() => decide("reject")}>Reject</button>
-              </>
+              decision ? (
+                <span className="decided">{decisionText}</span>
+              ) : (
+                <>
+                  <button onClick={() => decide("accept")}>Accept</button>
+                  <button onClick={() => decide("reject")}>Reject</button>
+                </>
+              )
             }
           />
         </>
@@ -355,6 +489,27 @@ const PARAGRAPH_CHOICES: { label: string; op: { style: ParagraphStyle } | { list
   { label: "No list", op: { list: "none" } },
 ];
 
+const STYLE_CHOICE_LABELS: Partial<Record<ParagraphStyle, string>> = {
+  NORMAL_TEXT: "Normal text",
+  TITLE: "Title",
+  SUBTITLE: "Subtitle",
+  HEADING_1: "Heading 1",
+  HEADING_2: "Heading 2",
+  HEADING_3: "Heading 3",
+};
+
+/** The label of the selected paragraphs' shared style (or empty when mixed), so the dropdown shows what's active. */
+function currentParagraphLabel(snapshot: Snapshot, changes: Change[], blocks: string[]): string {
+  const states = [...new Set(blocks)].map((block) => shownParagraph(snapshot, changes, block)).filter((state): state is { style: string; list: List } => state !== null);
+  if (!states.length) return "";
+  const lists = new Set(states.map(({ list }) => list));
+  if (lists.size === 1 && states[0]!.list !== "none") {
+    return states[0]!.list === "numbered" ? "Numbered list" : "Bulleted list";
+  }
+  const styles = new Set(states.map(({ style }) => style));
+  return styles.size === 1 ? (STYLE_CHOICE_LABELS[states[0]!.style as ParagraphStyle] ?? "") : "";
+}
+
 /** Leaves the paragraph the user is typing in, so it is drawn again with the change the box makes. */
 const leaveTyping = () => (window.document.activeElement as HTMLElement | null)?.blur();
 
@@ -377,27 +532,42 @@ interface BoxActions {
   onDone(): void;
 }
 
-/** Bold, italic, a link and the paragraph's style for the selected text, as your own changes. */
+/** Bold, italic, underline, strikethrough, a link and the paragraph's style for the selected text, as your own changes. */
 function FormatRow({ parts, document, onNotice, onDone, onLinking }: BoxActions & { onLinking(): void }) {
-  const shown = (style: TextStyle) => parts.every((part) => shownStyled(document.snapshot!, document.changes, part, style));
+  const snapshot = document.snapshot!;
+  const shown = (style: TextStyle) => parts.every((part) => shownStyled(snapshot, document.changes, part, style));
   const make = (request: BoxRequest) => applyFromBox(document, parts, request, onNotice, onDone);
-  const toggle = (name: "bold" | "italic") => make({ toggle: name });
-  const restyle = (label: string) => make({ paragraph: PARAGRAPH_CHOICES.find((choice) => choice.label === label)!.op });
+  const toggle = (name: "bold" | "italic" | "underline" | "strikethrough") => make({ toggle: name });
+  const restyle = (label: string) => {
+    const choice = PARAGRAPH_CHOICES.find((item) => item.label === label);
+    if (choice) make({ paragraph: choice.op });
+  };
+  const activeStyle = currentParagraphLabel(snapshot, document.changes, parts.map(({ block }) => block));
   return (
     <div className="row format">
-      <button className="bold" aria-label="Bold" aria-pressed={shown({ bold: true })} onClick={() => toggle("bold")}>
+      <button className="bold" aria-label="Bold" title="Bold (⌘B)" aria-pressed={shown({ bold: true })} onClick={() => toggle("bold")}>
         B
       </button>
-      <button className="italic" aria-label="Italic" aria-pressed={shown({ italic: true })} onClick={() => toggle("italic")}>
+      <button className="italic" aria-label="Italic" title="Italic (⌘I)" aria-pressed={shown({ italic: true })} onClick={() => toggle("italic")}>
         I
       </button>
-      <button onClick={onLinking}>Link…</button>
-      <select aria-label="Paragraph style" value="" onChange={(event) => restyle(event.target.value)}>
+      <button className="underline" aria-label="Underline" title="Underline (⌘U)" aria-pressed={shown({ underline: true })} onClick={() => toggle("underline")}>
+        U
+      </button>
+      <button className="strike" aria-label="Strikethrough" title="Strikethrough" aria-pressed={shown({ strikethrough: true })} onClick={() => toggle("strikethrough")}>
+        S
+      </button>
+      <button title="Link (⌘K)" onClick={onLinking}>
+        Link…
+      </button>
+      <select aria-label="Paragraph style" value={activeStyle} onChange={(event) => restyle(event.target.value)}>
         <option value="" disabled>
           Paragraph…
         </option>
         {PARAGRAPH_CHOICES.map(({ label }) => (
-          <option key={label}>{label}</option>
+          <option key={label} value={label}>
+            {label}
+          </option>
         ))}
       </select>
     </div>
@@ -444,14 +614,27 @@ function TextLinkForm({ parts, document, onNotice, onDone }: BoxActions) {
   );
 }
 
-function SelectionBox({ selected, document, onNotice, onDone }: { selected: Selected } & Omit<BoxActions, "parts">) {
-  const [asking, setAsking] = useState(false);
-  const [linking, setLinking] = useState(false);
+type SelectionMode = "compact" | "ask" | "comment" | "link";
+
+function SelectionBox({
+  selected,
+  initialMode = "compact",
+  document,
+  docArea,
+  onNotice,
+  onDone,
+}: {
+  selected: Selected;
+  initialMode?: SelectionMode;
+  docArea: RefObject<HTMLDivElement | null>;
+} & Omit<BoxActions, "parts">) {
+  const [mode, setMode] = useState<SelectionMode>(initialMode);
   const [words, setWords] = useState("");
   const [sent, setSent] = useState(false);
   const { parts } = selected;
   const oneParagraph = parts.length === 1;
-  const box = touchScreen ? undefined : { top: selected.rect.bottom + window.scrollY + 6, left: Math.max(8, Math.min(selected.rect.left + window.scrollX, window.innerWidth - 340)) };
+  const estimatedHeight = mode === "compact" ? 115 : mode === "link" ? 96 : 185;
+  const box = touchScreen ? undefined : popoverCoords(selected.rect, docArea, 340, estimatedHeight, 6);
   const askFor = async (request: string) => {
     setSent(true);
     await mirador().prompt(rewriteRequest(parts, request));
@@ -463,19 +646,19 @@ function SelectionBox({ selected, document, onNotice, onDone }: { selected: Sele
     mirador().apply({ op: "comment", block, quote, at, text: words.trim() });
     onDone();
   };
-  if (linking)
+  if (mode === "link")
     return (
       <div className="selection-box" style={box} role="dialog" aria-label="Selected text" onPointerDown={(event) => event.stopPropagation()}>
         <TextLinkForm parts={parts} document={document} onNotice={onNotice} onDone={onDone} />
       </div>
     );
-  if (!asking)
+  if (mode === "compact")
     return (
       <div className="selection-box compact" style={box} role="dialog" aria-label="Selected text" onPointerDown={(event) => event.stopPropagation()}>
-        <FormatRow parts={parts} document={document} onNotice={onNotice} onDone={onDone} onLinking={() => setLinking(true)} />
+        <FormatRow parts={parts} document={document} onNotice={onNotice} onDone={onDone} onLinking={() => setMode("link")} />
         <div className="row">
-          <button onClick={() => setAsking(true)}>Ask the agent…</button>
-          <button disabled={!oneParagraph} title={oneParagraph ? undefined : "A comment goes on text in one paragraph."} onClick={() => setAsking(true)}>
+          <button onClick={() => setMode("ask")}>Ask the agent…</button>
+          <button disabled={!oneParagraph} title={oneParagraph ? undefined : "A comment goes on text in one paragraph."} onClick={() => setMode("comment")}>
             Comment…
           </button>
         </div>
@@ -488,27 +671,45 @@ function SelectionBox({ selected, document, onNotice, onDone }: { selected: Sele
         </div>
       </div>
     );
+  const commenting = mode === "comment";
   return (
     <div className="selection-box" style={box} role="dialog" aria-label="Selected text" onPointerDown={(event) => event.stopPropagation()}>
       <div className="quote">“{shortQuote(parts)}”</div>
       <textarea
-        aria-label="What should change here?"
-        placeholder={oneParagraph ? "What should change here? Or write a comment." : "What should change here?"}
+        aria-label={commenting ? "Add a comment" : "What should change here?"}
+        placeholder={commenting ? "Write a comment… (⌘↵ to add)" : "What should change here? (⌘↵ to ask)"}
         autoFocus
         value={words}
         onChange={(event) => setWords(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") onDone();
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && words.trim()) void ask();
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && words.trim()) {
+            event.preventDefault();
+            if (commenting && oneParagraph) comment();
+            else void ask();
+          }
         }}
       />
       <div className="row">
-        <button className="primary" disabled={!words.trim() || sent} onClick={ask}>
-          Ask the agent
-        </button>
-        <button disabled={!words.trim() || !oneParagraph} onClick={comment}>
-          Comment
-        </button>
+        {commenting ? (
+          <>
+            <button className="primary" disabled={!words.trim() || !oneParagraph} onClick={comment}>
+              Comment
+            </button>
+            <button disabled={!words.trim() || sent} onClick={ask}>
+              Ask the agent
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="primary" disabled={!words.trim() || sent} onClick={ask}>
+              Ask the agent
+            </button>
+            <button disabled={!words.trim() || !oneParagraph} onClick={comment}>
+              Comment
+            </button>
+          </>
+        )}
         <button onClick={onDone}>Cancel</button>
       </div>
       {!oneParagraph && <div className="quiet">A comment goes on text in one paragraph.</div>}
@@ -573,11 +774,12 @@ interface SidebarProps {
   open: string | null;
   onFocus(id: string | null): void;
   onOpen(id: string | null): void;
+  onDrop(id: string): void;
   /** On a phone, or in a narrow panel, the list folds to one bar and opens as a sheet. */
   compact: boolean;
 }
 
-function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarProps) {
+function Sidebar({ document, focused, open, onFocus, onOpen, onDrop, compact }: SidebarProps) {
   const { snapshot, changes } = document;
   const approved = changes.filter((change) => change.approved).length;
   const [chosenAuthor, setAuthor] = useState<AuthorFilter>("all");
@@ -587,9 +789,18 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
   const approveShown = () => mirador().apply(author === "all" ? { op: "approve-all" } : { op: "approve", changes: waitingShown });
   const openThreads = snapshot.threads.filter((thread) => thread.status !== "resolved");
   const resolvedThreads = snapshot.threads.filter((thread) => thread.status === "resolved");
-  const undecided = snapshot.suggestions.filter((suggestion) => !pendingDecisionOn(changes, suggestion.id));
+  /** Suggestions without a user-approved decision stay in the active inbox; user-decided ones tuck under Show decided. */
+  const activeSuggestions = snapshot.suggestions.filter((suggestion) => {
+    const decision = pendingDecisionOn(changes, suggestion.id);
+    return !decision || !decision.approved;
+  });
+  const decidedSuggestions = snapshot.suggestions.filter((suggestion) => {
+    const decision = pendingDecisionOn(changes, suggestion.id);
+    return Boolean(decision?.approved);
+  });
   const [chosen, setChosen] = useState<SidebarTab | null>(null);
   const [showResolved, setShowResolved] = useState(false);
+  const [showDecided, setShowDecided] = useState(false);
   /** Folded, the list leaves the doc the room: its counts and Send stay. */
   const [folded, setFolded] = useState(compact);
   useEffect(() => setFolded(compact), [compact]);
@@ -605,15 +816,16 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
   /** The changes the user has had To send open for; the agent's others are new to them. */
   const [seen, setSeen] = useState(() => new Set(changes.map(({ id }) => id)));
   const tabOf = (id: string): SidebarTab | null =>
-    changes.some((change) => change.id === id) ? "changes" : snapshot.threads.some((thread) => thread.id === id) ? "comments" : undecided.some((suggestion) => suggestion.id === id) ? "suggestions" : null;
+    changes.some((change) => change.id === id) ? "changes" : snapshot.threads.some((thread) => thread.id === id) ? "comments" : snapshot.suggestions.some((suggestion) => suggestion.id === id) ? "suggestions" : null;
   useEffect(() => {
-    const tab = open && tabOf(open);
-    if (tab) setChosen(tab);
-    if (tab && !stepping.current && !typingInAParagraph()) setFolded(false);
+    const targetTab = open && tabOf(open);
+    if (targetTab) setChosen(targetTab);
+    if (targetTab && !stepping.current && !typingInAParagraph()) setFolded(false);
     stepping.current = false;
     if (open && resolvedThreads.some((thread) => thread.id === open)) setShowResolved(true);
+    if (open && decidedSuggestions.some((suggestion) => suggestion.id === open)) setShowDecided(true);
   }, [open]);
-  const tab: SidebarTab = chosen ?? (changes.length ? "changes" : openThreads.length || !undecided.length ? "comments" : "suggestions");
+  const tab: SidebarTab = chosen ?? (changes.length ? "changes" : openThreads.length || !activeSuggestions.length ? "comments" : "suggestions");
   useEffect(() => {
     if (tab === "changes" && changes.some(({ id }) => !seen.has(id))) setSeen(new Set([...seen, ...changes.map(({ id }) => id)]));
   }, [tab, changes]);
@@ -622,17 +834,28 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
   const tabs: { id: SidebarTab; title: string; count: number }[] = [
     { id: "changes", title: "To send", count: changes.length },
     { id: "comments", title: "Comments", count: openThreads.length },
-    { id: "suggestions", title: "Suggestions", count: undecided.length },
+    { id: "suggestions", title: "Suggestions", count: activeSuggestions.length },
   ];
-  const threadCard = (thread: Thread) => <ThreadCard key={thread.id} thread={thread} decision={pendingDecisionOn(changes, thread.id)} {...card(thread.id)} />;
+  const threadCard = (thread: Thread) => (
+    <ThreadCard key={thread.id} thread={thread} decision={pendingDecisionOn(changes, thread.id)} queuedReplies={pendingRepliesOn(changes, thread.id)} {...card(thread.id)} />
+  );
+  const suggestionCard = (suggestion: GoogleSuggestion) => (
+    <SuggestionCard key={suggestion.id} suggestion={suggestion} decision={pendingDecisionOn(changes, suggestion.id)} queuedReplies={pendingRepliesOn(changes, suggestion.id)} {...card(suggestion.id)} />
+  );
   useEffect(() => {
     const review = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || typingInAField(event.target) || !shown.length) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || typingInAField(event.target)) return;
+      if (event.key === "Escape" && open) {
+        onOpen(null);
+        event.preventDefault();
+        return;
+      }
+      if (!shown.length) return;
       const opened = changes.find(({ id }) => id === open);
       const key = event.key.toLowerCase();
       if (key === "j" || key === "k") stepTo(steppedTo(shown, open, key === "j" ? 1 : -1));
-      else if (key === "a" && opened && !opened.approved) mirador().apply({ op: "approve", change: opened.id });
-      else if (key === "d" && opened) mirador().apply({ op: "drop", change: opened.id });
+      else if (key === "a" && opened) mirador().apply({ op: opened.approved ? "unapprove" : "approve", change: opened.id });
+      else if (key === "d" && opened) onDrop(opened.id);
       else return;
       event.preventDefault();
     };
@@ -651,7 +874,8 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
   );
   const sendButton = (
     <button className="primary" disabled={approved === 0} onClick={() => mirador().run("push")}>
-      Send{compact ? "" : " to Google Docs"}{approved ? ` (${approved})` : ""}
+      Send{compact ? "" : " to Google Docs"}
+      {approved ? ` (${approved})` : ""}
     </button>
   );
   if (folded)
@@ -671,12 +895,12 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
             <p className="quiet">Nothing to send yet. Select text in the doc to ask for a change, or ask the agent in the chat.</p>
           ) : (
             <>
-            <AuthorFilterRow changes={changes} author={author} onAuthor={setAuthor} />
-            <ul>
-              {shown.map((change) => (
-                <ChangeCard key={change.id} change={change} direct={goesInDirectly(document, change)} {...card(change.id)} />
-              ))}
-            </ul>
+              <AuthorFilterRow changes={changes} author={author} onAuthor={setAuthor} />
+              <ul>
+                {shown.map((change) => (
+                  <ChangeCard key={change.id} change={change} snapshot={snapshot} direct={goesInDirectly(document, change)} onDrop={onDrop} {...card(change.id)} />
+                ))}
+              </ul>
             </>
           ))}
         {tab === "comments" && (
@@ -690,24 +914,25 @@ function Sidebar({ document, focused, open, onFocus, onOpen, compact }: SidebarP
             {showResolved && <ul>{resolvedThreads.map(threadCard)}</ul>}
           </>
         )}
-        {tab === "suggestions" &&
-          (undecided.length === 0 ? (
-            <p className="quiet">No suggestions waiting in the doc.</p>
-          ) : (
-            <ul>
-              {undecided.map((suggestion) => (
-                <SuggestionCard key={suggestion.id} suggestion={suggestion} {...card(suggestion.id)} />
-              ))}
-            </ul>
-          ))}
+        {tab === "suggestions" && (
+          <>
+            {activeSuggestions.length === 0 ? <p className="quiet">No suggestions waiting in the doc.</p> : <ul>{activeSuggestions.map(suggestionCard)}</ul>}
+            {decidedSuggestions.length > 0 && (
+              <button className="link" onClick={() => setShowDecided(!showDecided)}>
+                {showDecided ? "Hide decided" : `Show decided (${decidedSuggestions.length})`}
+              </button>
+            )}
+            {showDecided && <ul>{decidedSuggestions.map(suggestionCard)}</ul>}
+          </>
+        )}
       </div>
       {changes.length > 0 && (
         <div className="send-bar">
           {shown.length > 0 && <Stepper changes={shown} open={open} onOpen={stepTo} />}
           {!touchScreen && <p className="quiet keys">J and K step through the changes, A approves, D drops</p>}
           <div className="row">
-          {waitingShown.length > 0 && <button onClick={approveShown}>{author === "all" ? "Approve all" : `Approve all ${author === "agent" ? "the agent's" : "yours"}`}</button>}
-          {sendButton}
+            {waitingShown.length > 0 && <button onClick={approveShown}>{author === "all" ? "Approve all" : `Approve all ${author === "agent" ? "the agent's" : "yours"}`}</button>}
+            {sendButton}
           </div>
         </div>
       )}
@@ -736,10 +961,19 @@ function draftOf(document: GoogleDoc, block: string, typed: string): Draft | nul
 function DraftLine({ draft, docArea }: { draft: Draft; docArea: RefObject<HTMLDivElement | null> }) {
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   useLayoutEffect(() => {
-    const rect = docArea.current?.querySelector(`[data-block="${CSS.escape(draft.block)}"]`)?.getBoundingClientRect();
-    const next = rect ? { top: rect.bottom + window.scrollY + 2, left: rect.left + window.scrollX } : null;
-    setPlace((now) => (now?.top === next?.top && now?.left === next?.left ? now : next));
-  });
+    const update = () => {
+      const rect = docArea.current?.querySelector(`[data-block="${CSS.escape(draft.block)}"]`)?.getBoundingClientRect();
+      const next = rect ? { top: rect.bottom + window.scrollY + 2, left: rect.left + window.scrollX } : null;
+      setPlace((now) => (now?.top === next?.top && now?.left === next?.left ? now : next));
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [draft.block, draft.text, docArea]);
   if (!place) return null;
   return (
     <div className={draft.problem ? "draft refused" : "draft"} style={touchScreen ? undefined : place} role="status">
@@ -748,8 +982,8 @@ function DraftLine({ draft, docArea }: { draft: Draft; docArea: RefObject<HTMLDi
   );
 }
 
-/** The header's actions, which are seldom needed: the doc and the review get the room. */
-function MoreMenu({ children }: { children: React.ReactNode }) {
+/** A compact menu button that closes on outside click or Escape. */
+function MenuButton({ label, trigger, buttonClassName, children }: { label: string; trigger: React.ReactNode; buttonClassName?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -757,13 +991,20 @@ function MoreMenu({ children }: { children: React.ReactNode }) {
     const closeOutside = (event: PointerEvent) => {
       if (!menu.current?.contains(event.target as Node)) setOpen(false);
     };
+    const closeEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
     window.addEventListener("pointerdown", closeOutside);
-    return () => window.removeEventListener("pointerdown", closeOutside);
+    window.addEventListener("keydown", closeEsc);
+    return () => {
+      window.removeEventListener("pointerdown", closeOutside);
+      window.removeEventListener("keydown", closeEsc);
+    };
   }, [open]);
   return (
     <div className="more" ref={menu}>
-      <button aria-label="More" aria-expanded={open} onClick={() => setOpen(!open)}>
-        ⋮
+      <button className={buttonClassName} aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {trigger}
       </button>
       {open && (
         <div className="menu" role="menu" onClick={(event) => (event.target as Element).closest("button") && setOpen(false)}>
@@ -774,67 +1015,223 @@ function MoreMenu({ children }: { children: React.ReactNode }) {
   );
 }
 
+function OutlineMenu({ headings, onJump }: { headings: DocHeading[]; onJump(blockId: string): void }) {
+  return (
+    <MenuButton label="Outline" trigger="Outline ▾">
+      <div className="outline-list">
+        {headings.map((heading) => (
+          <button
+            key={heading.blockId}
+            className={`outline-item level-${heading.level}`}
+            onClick={() => onJump(heading.blockId)}
+          >
+            {heading.text}
+          </button>
+        ))}
+      </div>
+    </MenuButton>
+  );
+}
+
 /** Shift and the arrows select while typing too, and that isn't a question for the agent. */
 const typingInAParagraph = () => (window.document.activeElement as HTMLElement | null)?.isContentEditable === true;
 
-/** Approve and Drop beside the text of the change that is open, so a review can stay in the doc. */
-function ChangeActions({ change, docArea }: { change: Change; docArea: RefObject<HTMLDivElement | null> }) {
+/** Approve and Drop beside the text of the change that is open, repositioned across scroll and resize. */
+function ChangeActions({
+  change,
+  docArea,
+  onDrop,
+}: {
+  change: Change;
+  docArea: RefObject<HTMLDivElement | null>;
+  onDrop(id: string): void;
+}) {
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   useLayoutEffect(() => {
-    const marked = docArea.current?.querySelector(`[data-mark="${CSS.escape(change.id)}"]`);
-    const rect = marked?.getBoundingClientRect();
-    const next = rect ? { top: rect.bottom + window.scrollY + 4, left: Math.max(8, Math.min(rect.left + window.scrollX, window.innerWidth - 280)) } : null;
-    setPlace((now) => (now?.top === next?.top && now?.left === next?.left ? now : next));
-  });
+    const measure = () => {
+      const marked = docArea.current?.querySelector(`[data-mark="${CSS.escape(change.id)}"]`);
+      const rect = marked?.getBoundingClientRect();
+      const next = rect ? popoverCoords(rect, docArea, 260, 42, 6) : null;
+      setPlace((now) => (now?.top === next?.top && now?.left === next?.left ? now : next));
+    };
+    measure();
+    let frames = 18;
+    let raf = 0;
+    const settle = () => {
+      measure();
+      if (--frames > 0) raf = requestAnimationFrame(settle);
+    };
+    raf = requestAnimationFrame(settle);
+    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, [change.id, change.approved, docArea]);
   if (!place) return null;
   return (
     <div className="change-actions" style={place} role="dialog" aria-label={`Change ${change.id}`} onPointerDown={(event) => event.stopPropagation()}>
       <span className="quiet">
         {change.id} · {change.by === "you" ? "You" : "Agent"}
       </span>
-      <ApprovalButtons change={change} />
+      <ApprovalButtons change={change} onDrop={onDrop} />
     </div>
   );
+}
+
+/** Copies text inside a sandboxed iframe, trying Clipboard API first and falling back to execCommand. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = window.document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    window.document.body.append(area);
+    area.select();
+    const ok = window.document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+}
+
+interface Notice {
+  text: string;
+  suggestionId?: string;
 }
 
 export function App({ state }: { state: AppDocumentState<GoogleDoc> }) {
   const document = state.document;
   const [focused, setFocused] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Selected | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ selected: Selected; mode: SelectionMode } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [dismissedRunId, setDismissedRunId] = useState<number | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [focusedBlock, setFocusedBlock] = useState<string | null>(null);
+  const selectingStyle = useRef(false);
   const docArea = useRef<HTMLDivElement>(null);
+  const pendingPullUrl = useRef<string | null>(null);
   const openChange = document.changes.find(({ id }) => id === open);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [typingOn, setTypingOn] = useState(!touchScreen);
   const compact = useNarrow();
   useKeyboardHeight();
+
+  const busy = state.task?.state === "running";
+  const latest = useRef(document);
+  latest.current = document;
+
+  useEffect(() => {
+    if (pendingPullUrl.current && !busy && document.url === pendingPullUrl.current && document.documentId && !document.snapshot) {
+      pendingPullUrl.current = null;
+      mirador().run("pull");
+    }
+  }, [document.url, document.documentId, document.snapshot, busy]);
+
+  const headings = useMemo(() => (document.snapshot ? headingsOf(document.snapshot) : []), [document.snapshot]);
+
+  const handleFocusBlock = (block: string | null) => {
+    if (block !== null) setFocusedBlock(block);
+    else if (!selectingStyle.current) setFocusedBlock(null);
+  };
   const switchTyping = () => {
     if (typingOn) (window.document.activeElement as HTMLElement | null)?.blur();
     setTypingOn(!typingOn);
   };
-  /** A paragraph being typed in isn't drawn again until the user leaves it, so what it calls back with reads the doc as it is now. */
-  const latest = useRef(document);
-  latest.current = document;
   const typing = (block: string, text: string | null) => setDraft(text === null ? null : draftOf(latest.current, block, text));
   const write = (block: string, text: string) => {
-    const document = latest.current;
+    const current = latest.current;
     try {
-      writtenChange(document.snapshot!, document.changes, block, text);
+      writtenChange(current.snapshot!, current.changes, block, text);
     } catch (error) {
-      setNotice((error as Error).message);
+      setNotice({ text: (error as Error).message });
       return false;
     }
     setNotice(null);
     mirador().apply({ op: "write", block, text });
     return true;
   };
-  const busy = state.task?.state === "running";
-  const readAt = document.snapshot && new Date(document.snapshot.pulledAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const readAt = document.snapshot && formatReadAt(document.snapshot.pulledAt);
   const openShowingText = (id: string | null) => {
     setOpen(id);
     setFocused(null);
     if (id) docArea.current?.querySelector(`[data-mark="${CSS.escape(id)}"], [data-suggestions~="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+  const dropChange = (id: string) => {
+    const next = open === id ? nextAfterDrop(latest.current.changes, id) : open;
+    mirador().apply({ op: "drop", change: id });
+    if (open === id) openShowingText(next);
+  };
+  const jumpToBlock = (blockId: string) => {
+    docArea.current?.querySelector(`[data-block="${CSS.escape(blockId)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+  const jumpToTab = (tabId: string) => {
+    setActiveTabId(tabId);
+    docArea.current?.querySelector(`[data-tab="${CSS.escape(tabId)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+  const linkAndPull = (url: string) => {
+    if (document.url === url && document.documentId) {
+      mirador().run("pull");
+      return;
+    }
+    pendingPullUrl.current = url;
+    mirador().apply({ op: "link", url });
+  };
+  const handleFormatShortcut = (kind: FormatShortcut) => {
+    const snapshot = latest.current.snapshot;
+    if (!snapshot) return;
+    const found = selectionIn(snapshot, window.getSelection());
+    if (!found) return;
+    if (kind === "link") {
+      setSelected({ selected: found, mode: "link" });
+      return;
+    }
+    applyFromBox(
+      latest.current,
+      found.parts,
+      { toggle: kind },
+      (message) => setNotice(message ? { text: message } : null),
+      () => {
+        setSelected(null);
+        window.getSelection()?.removeAllRanges();
+      },
+    );
+  };
+  const restyleFocusedParagraph = (label: string) => {
+    if (!focusedBlock || !document.snapshot) return;
+    const choice = PARAGRAPH_CHOICES.find((item) => item.label === label);
+    if (!choice) return;
+    const found = findParagraph(document.snapshot, focusedBlock);
+    if (!found) return;
+    const part: SelectedPart = { block: focusedBlock, quote: found.paragraph.text, at: 0 };
+    applyFromBox(
+      document,
+      [part],
+      { paragraph: choice.op },
+      (message) => setNotice(message ? { text: message } : null),
+      () => setFocusedBlock(null),
+    );
+  };
+  const askAboutTable = (tableId: string, rows: string[][]) => {
+    const previewRows = rows
+      .slice(0, 5)
+      .map((row) => row.join(" | "))
+      .join("\n");
+    void mirador().prompt(`About table ${tableId} (tables are read-only in this view):\n${previewRows}\n\nPlease review or suggest updates for this table.`);
+  };
+  const handleCopyLink = async () => {
+    if (!document.url) return;
+    if (await copyText(document.url)) {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    }
   };
 
   useEffect(() => {
@@ -842,12 +1239,20 @@ export function App({ state }: { state: AppDocumentState<GoogleDoc> }) {
     if (!noted) return;
     const offerToAsk = () => {
       const found = selectionIn(noted, window.getSelection());
-      if (found) setSelected(found);
+      if (found) setSelected({ selected: found, mode: "compact" });
     };
     let pressing = false;
-    const onPointerDown = () => {
+    const onPointerDown = (event: PointerEvent) => {
       pressing = true;
       setSelected(null);
+      const target = event.target as Element | null;
+      if (!target?.closest(".focused-style") && !target?.closest(".writable")) {
+        selectingStyle.current = false;
+        setFocusedBlock(null);
+      }
+      if (docArea.current?.contains(target) && !target?.closest("[data-mark], [data-suggestions], .change-actions")) {
+        setOpen(null);
+      }
     };
     const pressEnded = (event: PointerEvent) => {
       pressing = false;
@@ -874,55 +1279,158 @@ export function App({ state }: { state: AppDocumentState<GoogleDoc> }) {
     };
   }, [document.snapshot]);
 
+  const hasDiffs = Boolean(document.snapshot && (document.changes.length > 0 || document.snapshot.suggestions.length > 0));
+  const focusedStyleLabel = focusedBlock && document.snapshot ? currentParagraphLabel(document.snapshot, document.changes, [focusedBlock]) : "";
+
   return (
     <div className="app">
-      <header>
-        <div className="title">
-          <h2>{document.snapshot?.title ?? "Google Docs"}</h2>
-          {document.snapshot && <span className="quiet">read {readAt}</span>}
-        </div>
-        {document.snapshot && (
-          <MoreMenu>
-            <p className="quiet">Read as {document.snapshot.account}</p>
-            <ReadButton disabled={busy} again />
-            <SignInButton disabled={busy} />
-            <label className="switch">
-              <input type="checkbox" checked={document.directEdits} onChange={(event) => mirador().apply({ op: "direct-edits", on: event.target.checked })} />
-              My edits go in directly, not as suggestions
-            </label>
-          </MoreMenu>
+      <div className="top-bar">
+        <header>
+          <div className="title">
+            <h2>{document.snapshot?.title ?? "Google Docs"}</h2>
+            {document.snapshot && (
+              <div className="title-meta">
+                <span className="quiet">{readAt}</span>
+                {document.directEdits && (
+                  <span className="badge direct" title="Your own edits go straight into the doc on Send">
+                    Direct edits
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {document.snapshot && (
+            <div className="header-actions row">
+              {!compact && !touchScreen && focusedBlock && (
+                <select
+                  className="focused-style"
+                  aria-label="Focused paragraph style"
+                  value={focusedStyleLabel}
+                  onPointerDown={() => {
+                    selectingStyle.current = true;
+                  }}
+                  onBlur={() => {
+                    selectingStyle.current = false;
+                    setFocusedBlock(null);
+                  }}
+                  onChange={(event) => {
+                    selectingStyle.current = false;
+                    restyleFocusedParagraph(event.target.value);
+                  }}
+                >
+                  <option value="" disabled>
+                    Paragraph…
+                  </option>
+                  {PARAGRAPH_CHOICES.map(({ label }) => (
+                    <option key={label} value={label}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!compact && !touchScreen && headings.length >= 2 && <OutlineMenu headings={headings} onJump={jumpToBlock} />}
+              {!compact && hasDiffs && (
+                <button className={preview ? "toggle-active" : undefined} aria-pressed={preview} onClick={() => setPreview(!preview)}>
+                  {preview ? "Preview" : "Diffs on"}
+                </button>
+              )}
+              {!compact && !touchScreen && <ReadButton disabled={busy} again />}
+              <MenuButton label="More" trigger="⋮" buttonClassName="more-icon">
+                <p className="quiet">Read as {document.snapshot.account}</p>
+                <ReadButton disabled={busy} again />
+                {document.url && <button onClick={() => void handleCopyLink()}>{copiedLink ? "Copied doc link" : "Copy doc link"}</button>}
+                {compact && hasDiffs && <button onClick={() => setPreview(!preview)}>{preview ? "Show diffs" : "Clean preview"}</button>}
+                <SignInButton disabled={busy} />
+                <label className="switch">
+                  <input type="checkbox" checked={document.directEdits} onChange={(event) => mirador().apply({ op: "direct-edits", on: event.target.checked })} />
+                  My edits go in directly, not as suggestions
+                </label>
+              </MenuButton>
+            </div>
+          )}
+        </header>
+        <TaskLine state={state} dismissedRunId={dismissedRunId} onDismiss={setDismissedRunId} />
+        {notice && (
+          <p className="problem task-row">
+            <span>{notice.text}</span>{" "}
+            <span className="row">
+              {notice.suggestionId && (
+                <button
+                  onClick={() => {
+                    const id = notice.suggestionId!;
+                    setNotice(null);
+                    openShowingText(id);
+                  }}
+                >
+                  View suggestion
+                </button>
+              )}
+              <button onClick={() => setNotice(null)}>OK</button>
+            </span>
+          </p>
         )}
-      </header>
+      </div>
       {touchScreen && document.snapshot && (
         <button className="pencil" aria-label={typingOn ? "Done" : "Edit"} aria-pressed={typingOn} onClick={switchTyping}>
           {typingOn ? "✓" : "✎"}
         </button>
       )}
-      <TaskLine state={state} />
-      {notice && (
-        <p className="problem">
-          {notice} <button onClick={() => setNotice(null)}>OK</button>
-        </p>
-      )}
       {!document.url ? (
-        <LinkForm busy={busy} />
+        <LinkForm busy={busy} onLink={linkAndPull} />
       ) : !document.snapshot ? (
         <Unread url={document.url} busy={busy} />
       ) : (
         <div className="body">
           <div className="doc" ref={docArea}>
-            <Doc snapshot={document.snapshot} changes={document.changes} editable={typingOn} focused={focused ?? open} onFocus={setFocused} onOpen={setOpen} onWrite={write} onTyping={typing} />
+            {document.snapshot.tabs.length > 1 && (
+              <nav className="doc-tabs" aria-label="Document tabs">
+                {document.snapshot.tabs.map((tab, index) => (
+                  <button
+                    key={tab.id}
+                    aria-current={(activeTabId ?? document.snapshot!.tabs[0]?.id) === tab.id ? "true" : undefined}
+                    onClick={() => jumpToTab(tab.id)}
+                  >
+                    {tab.title || `Tab ${index + 1}`}
+                  </button>
+                ))}
+              </nav>
+            )}
+            <Doc
+              snapshot={document.snapshot}
+              changes={document.changes}
+              editable={typingOn}
+              preview={preview}
+              focused={focused ?? open}
+              onFocus={setFocused}
+              onOpen={setOpen}
+              onWrite={write}
+              onTyping={typing}
+              onFocusBlock={handleFocusBlock}
+              onFormatShortcut={handleFormatShortcut}
+              onLocked={(problem, suggestionId) => setNotice({ text: problem, suggestionId })}
+              onAskTable={askAboutTable}
+            />
           </div>
-          <Sidebar document={{ ...document, snapshot: document.snapshot }} focused={focused} open={open} onFocus={setFocused} onOpen={openShowingText} compact={compact} />
+          <Sidebar
+            document={{ ...document, snapshot: document.snapshot }}
+            focused={focused}
+            open={open}
+            onFocus={setFocused}
+            onOpen={openShowingText}
+            onDrop={dropChange}
+            compact={compact}
+          />
         </div>
       )}
       {draft && <DraftLine draft={draft} docArea={docArea} />}
-      {openChange && !selected && !draft && <ChangeActions change={openChange} docArea={docArea} />}
+      {openChange && !selected && !draft && <ChangeActions change={openChange} docArea={docArea} onDrop={dropChange} />}
       {selected && (
         <SelectionBox
-          selected={selected}
+          selected={selected.selected}
+          initialMode={selected.mode}
           document={document}
-          onNotice={setNotice}
+          docArea={docArea}
+          onNotice={(message) => setNotice(message ? { text: message } : null)}
           onDone={() => {
             setSelected(null);
             window.getSelection()?.removeAllRanges();

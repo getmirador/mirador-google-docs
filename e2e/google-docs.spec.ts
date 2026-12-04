@@ -264,7 +264,8 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await expect(view(page).locator('[data-block="p2"] .mark-deleted')).toHaveText("by Q3");
     await expect(view(page).locator('[data-block="p2"] ins')).toHaveText("by the end of October");
     await expect(view(page).getByRole("tab", { selected: true })).toHaveText("To send 1");
-    await expect(view(page).locator('.change[data-change="c1"]')).toContainText("replace “by Q3” in p2 with “by the end of October”");
+    await expect(view(page).locator('.change[data-change="c1"] .mini-del')).toHaveText("by Q3");
+    await expect(view(page).locator('.change[data-change="c1"] .mini-ins')).toHaveText("by the end of October");
     expect(await tool(conversation, "apply", { op: { op: "approve", change: "c1" } })).toContain("Only the user can approve a change, in the view.");
     expect(await tool(conversation, "app_run", { task: "push" })).toContain("Only the user sends changes to Google Docs");
     await expect(view(page).locator(".task")).toHaveText("The agent asked to send the changes. Look them over, then press Send.");
@@ -309,9 +310,9 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await select(page, "p2", "planned");
     const box = view(page).getByRole("dialog", { name: "Selected text" });
     await box.getByRole("button", { name: "Comment…" }).click();
-    await box.getByLabel("What should change here?").fill("Planned by whom?");
+    await box.getByLabel("Add a comment").fill("Planned by whom?");
     await box.getByRole("button", { name: "Comment" }).click();
-    await expect(view(page).locator('.change[data-change="c2"]')).toContainText("comment on “planned” in p2: “Planned by whom?”");
+    await expect(view(page).locator('.change[data-change="c2"]')).toContainText("Comment on “planned”: “Planned by whom?”");
     await expect(view(page).locator('.change[data-change="c2"] .badge')).toHaveText("Approved");
     await view(page).locator(".mark-thread").click();
     await expect(view(page).getByRole("tab", { selected: true })).toHaveText("Comments 1");
@@ -321,8 +322,10 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await thread.getByLabel("Reply").fill("The spring launch, yes.");
     await thread.getByRole("button", { name: "Reply and resolve" }).click();
     await expect(thread).toContainText("Resolved in c3, not sent yet");
+    await expect(thread).toContainText("Reply waiting in c3");
     await tab(page, "To send");
-    await expect(view(page).locator('.change[data-change="c3"]')).toContainText("reply to thread doco.thread1: “The spring launch, yes.”, and resolve it");
+    await expect(view(page).locator('.change[data-change="c3"]')).toContainText("Reply on “launch”");
+    await expect(view(page).locator('.change[data-change="c3"]')).toContainText("“The spring launch, yes.” (and resolve)");
   });
 
   await test.step("you ask the agent to reply to a thread; it hears the thread and what the reply should say", async () => {
@@ -332,7 +335,7 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await thread.getByRole("button", { name: "Ask the agent to reply" }).click();
     await thread.getByLabel("What should the reply say?").fill("Say it's the spring one, and thank Ana");
     await thread.getByRole("button", { name: "Ask the agent", exact: true }).click();
-    await expect(thread).toContainText("Asked the agent; its reply shows in Pending changes.");
+    await expect(thread).toContainText("Asked the agent; its reply shows in To send.");
     await expect.poll(prompts).toContain("Write a reply to comment thread doco.thread1 on “launch”:\n- Ana: “Which launch?”\n- Ben: “The spring one.”\nWhat the reply should say: Say it's the spring one, and thank Ana");
     expect(prompts()).toContain('{"op":"reply","thread":"doco.thread1","text":"…","resolve":false}');
   });
@@ -401,15 +404,16 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await suggestion.getByRole("button", { name: "Accept" }).click();
     await expect(suggestion).toHaveCount(0);
     await expect(view(page).getByRole("tab", { name: /^Suggestions/ })).toHaveText("Suggestions 0");
+    await expect(view(page).getByRole("button", { name: "Show decided (1)" })).toBeVisible();
     await tab(page, "To send");
-    await expect(view(page).locator('.change[data-change="c7"]')).toContainText("accept suggestion suggest.a");
+    await expect(view(page).locator('.change[data-change="c7"]')).toContainText("Accept: Replace: “5k” with “10k”");
     await view(page).locator('.change[data-change="c7"]').getByRole("button", { name: "Drop" }).click();
     await tab(page, "Suggestions");
     await open(suggestion);
     await suggestion.getByRole("button", { name: "Accept" }).click();
     await expect(suggestion).toHaveCount(0);
     await tab(page, "To send");
-    await expect(view(page).locator('.change[data-change="c8"]')).toContainText("accept suggestion suggest.a");
+    await expect(view(page).locator('.change[data-change="c8"]')).toContainText("Accept: Replace: “5k” with “10k”");
     await view(page).getByRole("button", { name: "Send to Google Docs (1)" }).click();
     await expect(view(page).locator(".task.done")).toHaveText("Sent c8.");
     expect(google.batches).toEqual([{ requests: [{ acceptSuggestion: { suggestionId: "suggest.a" } }] }]);
@@ -425,14 +429,14 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await view(page).locator("h2").click();
     await expect(view(page).locator(".draft")).toHaveCount(0);
     await expect(view(page).locator(".change")).toHaveCount(1);
-    await expect(view(page).locator(".change")).toContainText("insert “soon ” after “ship ” in p4");
+    await expect(view(page).locator(".change .mini-ins")).toHaveText("soon ");
     await expect(p4).toHaveText("We ship soon by Q3 and review by Q3.");
     await expect(p4.locator(".added.mine")).toHaveText("soon ");
     await caretAfter(page, "p4", "soon");
     await page.keyboard.type("er");
     await view(page).locator("h2").click();
     await expect(view(page).locator(".change")).toHaveCount(1);
-    await expect(view(page).locator('.change[data-change="c10"]')).toContainText("insert “sooner ” after “ship ” in p4");
+    await expect(view(page).locator('.change[data-change="c10"] .mini-ins')).toHaveText("sooner ");
     await expect(view(page).locator('.change[data-change="c10"] .badge')).toHaveText("Approved");
   });
 
@@ -441,7 +445,7 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await page.keyboard.press("Enter");
     await page.keyboard.type("Ask Ben");
     await view(page).locator("h2").click();
-    await expect(view(page).locator('.change[data-change="c11"]')).toContainText("insert “\nAsk Ben” after “Q3” in p6");
+    await expect(view(page).locator('.change[data-change="c11"] .mini-ins')).toHaveText(" ↵ Ask Ben");
     await view(page).locator('.change[data-change="c11"]').getByRole("button", { name: "Drop" }).click();
     await tool(conversation, "apply", { op: { op: "replace", block: "p2", quote: "planned", with: "set" } });
     await expect(view(page).locator('[data-block="p2"] .mark-deleted')).toHaveText("planned");
@@ -503,20 +507,21 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await select(page, "p4", "review");
     const box = view(page).getByRole("dialog", { name: "Selected text" });
     await box.getByRole("button", { name: "Comment…" }).click();
-    await box.getByLabel("What should change here?").fill("Who reviews?");
+    await box.getByLabel("Add a comment").fill("Who reviews?");
     await box.getByRole("button", { name: "Comment", exact: true }).click();
     await view(page).getByRole("button", { name: /^Agent/ }).click();
     await expect(view(page).locator(".change")).toHaveCount(1);
-    await expect(view(page).locator(".change")).toContainText("replace “Notes” in p6 with “Open notes”");
+    await expect(view(page).locator(".change .mini-del")).toHaveText("Notes");
+    await expect(view(page).locator(".change .mini-ins")).toHaveText("Open notes");
     await expect(view(page).locator(".stepper")).toContainText("1 to review");
     await view(page).getByRole("button", { name: "Approve all the agent's" }).click();
     await expect(view(page).locator(".change .badge")).toHaveText("Approved");
     await view(page).getByRole("button", { name: /^You/ }).click();
-    await expect(view(page).locator(".change")).toContainText("comment on “review” in p4: “Who reviews?”");
+    await expect(view(page).locator(".change")).toContainText("Comment on “review”: “Who reviews?”");
     await view(page).getByRole("button", { name: /^Agent/ }).click();
     await tool(conversation, "apply", { op: { op: "drop", change: "c14" } });
     await expect(view(page).locator(".author-filter")).toHaveCount(0);
-    await expect(view(page).locator(".change")).toContainText("comment on “review” in p4");
+    await expect(view(page).locator(".change")).toContainText("Comment on “review”");
     await tool(conversation, "apply", { op: { op: "replace", block: "p6", quote: "Notes", with: "Open notes" } });
     await view(page).getByRole("button", { name: /^All/ }).click();
     await expect(view(page).locator(".change")).toHaveCount(2);
@@ -529,7 +534,7 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await page.keyboard.type("Ask Ben");
     await expect(view(page).locator(".draft")).toHaveText("Will send: write “Ask Ben” in the empty paragraph p7");
     await view(page).locator("h2").click();
-    await expect(view(page).locator(".change").last()).toContainText("write “Ask Ben” in the empty paragraph p7");
+    await expect(view(page).locator(".change").last().locator(".mini-ins")).toHaveText("Ask Ben");
     await expect(view(page).locator('[data-block="p7"]')).toHaveText("Ask Ben");
   });
 
@@ -599,7 +604,7 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await expect(view(page).locator('[data-block="p5"]')).toHaveClass(/numbered/);
     await expect(view(page).locator('[data-block="p5"]')).toHaveAttribute("data-number", "1");
     await tab(page, "To send");
-    await expect(view(page).locator('.change[data-change="c2"]')).toContainText("make p4 Heading 2");
+    await expect(view(page).locator('.change[data-change="c2"]')).toContainText("Make “We ship by Q3 and review by Q3.” Heading 2");
     await p4.locator(".mark-formatted").click();
     await expect(view(page).locator('.change[data-change="c1"] .card-head')).toHaveAttribute("aria-expanded", "true");
 
@@ -624,25 +629,26 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
       await expect(box.getByRole("button", { name: "Bold" })).toHaveAttribute("aria-pressed", "false");
       await box.getByRole("button", { name: "Bold" }).click();
       const change = view(page).locator(".change").filter({ hasText: "“planned”" });
-      await expect(change).toContainText("make “planned” in p2 bold");
+      await expect(change).toContainText("Make “planned” bold");
       await expect(change.locator(".badge")).toHaveText("Approved");
       await expect(view(page).locator('[data-block="p2"] .mark-formatted.mine')).toHaveClass(/bold/);
       await select(page, "p2", "planned");
       await box.getByRole("button", { name: "Italic" }).click();
-      await expect(change).toContainText("make “planned” in p2 bold, italic");
+      await expect(change).toContainText("Make “planned” bold, italic");
       await select(page, "p2", "planned");
       await expect(box.getByRole("button", { name: "Bold" })).toHaveAttribute("aria-pressed", "true");
       await box.getByRole("button", { name: "Bold" }).click();
-      await expect(change).toContainText("make “planned” in p2 italic");
+      await expect(change).toContainText("Make “planned” italic");
       await select(page, "p2", "planned");
       await box.getByRole("button", { name: "Link…" }).click();
       await box.getByLabel("Link to").fill("https://example.com/plan");
       await box.getByLabel("Link to").press("Enter");
-      await expect(change).toContainText("make “planned” in p2 italic, a link to https://example.com/plan");
+      await expect(change).toContainText("Make “planned” italic, a link to https://example.com/plan");
       await select(page, "p6", "Notes");
+      await expect(box.getByLabel("Paragraph style")).toHaveValue("Normal text");
       await box.getByLabel("Paragraph style").selectOption("Heading 3");
       await expect(view(page).locator('[data-block="p6"]')).toHaveJSProperty("tagName", "H3");
-      await expect(view(page).locator(".change").filter({ hasText: "p6" })).toContainText("make p6 Heading 3");
+      await expect(view(page).locator(".change").filter({ hasText: "Heading 3" })).toContainText("Make “Notes by Q3” Heading 3");
     });
 
     await test.step("a box button the doc can't take says why and changes nothing; ⌘B in a paragraph does nothing", async () => {
@@ -694,7 +700,7 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await caretAfter(page, "p6", "Reviewed by: ");
     await page.keyboard.type("Re: ");
     await view(page).locator("h2").click();
-    await expect(view(page).locator(".change").last()).toContainText("insert “Re: ” after “by: ” in p6");
+    await expect(view(page).locator(".change").last().locator(".mini-ins")).toHaveText("Re: ");
     await expect(chips).toHaveText("Reviewed by: Re: Ana Example, Nov 20, 2026, Advisory 2026-1025");
 
     expect(await tool(conversation, "apply", { op: { op: "paragraph", block: "p6", style: "HEADING_1" } })).toContain("make p6 Heading 1");
@@ -710,12 +716,83 @@ test("the agent proposes edits to a Google doc shown in Mirador; you select text
     await select(page, "p8", "Note");
     await expect(box.getByRole("button", { name: "Italic" })).toHaveAttribute("aria-pressed", "true");
     await box.getByRole("button", { name: "Italic" }).click();
-    await expect(view(page).locator(".change").filter({ hasText: "“Note”" })).toContainText("make “Note” in p8 not italic");
+    await expect(view(page).locator(".change").filter({ hasText: "“Note”" })).toContainText("Make “Note” not italic");
     await expect(note.locator('[data-start="0"]')).toHaveCSS("font-style", "normal");
 
     await mirador.chooseInSettings(page, "Theme", "Dark");
     await expect(view(page).locator('[data-block="p2"]')).toHaveCSS("color", "rgb(255, 255, 255)");
     await expect(chips).toHaveCSS("color", "rgb(255, 136, 86)");
+  });
+
+  test("UX flows: mark clicks keep review keys working, Comment mode submits with ⌘↵, Preview hides deletions, U/S and shortcuts format, and banners dismiss", async ({ page }) => {
+    const conversation = await startWithTheAgent(page);
+    await tool(conversation, "app_open", { app: "google-docs", file: "ux.gdoc" });
+    await tool(conversation, "apply", { op: { op: "link", url: URL } });
+    await tool(conversation, "app_run", { task: "pull" });
+
+    // Dismissing the task summary hides it cleanly.
+    await expect(view(page).locator(".task.done")).toBeVisible();
+    await view(page).getByRole("button", { name: "Dismiss" }).click();
+    await expect(view(page).locator(".task.done")).toHaveCount(0);
+
+    // Multi-tab doc renders a tab jump bar.
+    const docTabs = view(page).getByRole("navigation", { name: "Document tabs" });
+    await expect(docTabs.getByRole("button", { name: "Plan" })).toBeVisible();
+    await expect(docTabs.getByRole("button", { name: "Notes" })).toBeVisible();
+
+    // Clicking a marked replace blurs contentEditable so A toggles approval, D drops and advances, and Escape closes.
+    await tool(conversation, "apply", { op: { op: "replace", block: "p2", quote: "by Q3", with: "by October" } });
+    await tool(conversation, "apply", { op: { op: "replace", block: "p6", quote: "Notes", with: "Agenda" } });
+    await expect(view(page).locator('[data-block="p2"] .diff-pair')).toHaveCount(1);
+    await view(page).locator('[data-block="p2"] .mark-deleted').click();
+    await expect(view(page).locator('.change[data-change="c1"]')).toHaveClass(/open/);
+    await page.keyboard.press("a");
+    await expect(view(page).locator('.change[data-change="c1"] .badge')).toHaveText("Approved");
+    await page.keyboard.press("a");
+    await expect(view(page).locator('.change[data-change="c1"] .badge')).toHaveCount(0);
+    await page.keyboard.press("d");
+    await expect(view(page).locator('.change[data-change="c1"]')).toHaveCount(0);
+    await expect(view(page).locator('.change[data-change="c2"]')).toHaveClass(/open/);
+    await page.keyboard.press("Escape");
+    await expect(view(page).locator('.change[data-change="c2"]')).not.toHaveClass(/open/);
+
+    // Preview toggle hides deleted text cleanly.
+    const previewToggle = view(page).getByRole("button", { name: "Diffs on" });
+    await previewToggle.click();
+    await expect(view(page).getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+    await expect(view(page).locator('[data-block="p6"] .mark-deleted')).toBeHidden();
+    await view(page).getByRole("button", { name: "Preview" }).click();
+    await expect(view(page).locator('[data-block="p6"] .mark-deleted')).toBeVisible();
+
+    // Comment… enters comment mode where ⌘+Enter adds a comment rather than prompting the agent.
+    const promptsBefore = prompts().length;
+    await select(page, "p4", "We ship");
+    const box = view(page).getByRole("dialog", { name: "Selected text" });
+    await box.getByRole("button", { name: "Comment…" }).click();
+    const commentField = box.getByLabel("Add a comment");
+    await commentField.fill("Confirm date");
+    await commentField.press("ControlOrMeta+Enter");
+    await expect(box).toBeHidden();
+    await expect(view(page).locator(".change").filter({ hasText: "Confirm date" })).toHaveCount(1);
+    expect(prompts().length).toBe(promptsBefore);
+
+    // Underline and Strikethrough buttons work from SelectionBox, and ⌘I toggles italic via shortcut.
+    await select(page, "p4", "review");
+    await box.getByRole("button", { name: "Underline" }).click();
+    await expect(view(page).locator('[data-block="p4"] .mark-formatted.underline')).toHaveText("review");
+    await select(page, "p4", "review");
+    await box.getByRole("button", { name: "Strikethrough" }).click();
+    await expect(view(page).locator('[data-block="p4"] .mark-formatted.strike')).toHaveText("review");
+    await select(page, "p2", "planned");
+    await view(page).locator('[data-block="p2"]').focus();
+    await page.keyboard.press("ControlOrMeta+i");
+    await expect(view(page).locator('[data-block="p2"] .mark-formatted.italic')).toHaveText("planned");
+
+    // Clicking a locked paragraph with collaborator suggestions explains why and offers View suggestion.
+    await view(page).locator('[data-block="p5"]').click({ position: { x: 10, y: 10 } });
+    await expect(view(page).locator(".problem")).toContainText("This paragraph has suggestions in the doc");
+    await view(page).getByRole("button", { name: "View suggestion" }).click();
+    await expect(view(page).getByRole("tab", { selected: true })).toHaveText("Suggestions 1");
   });
 });
 
@@ -826,12 +903,14 @@ test.describe("on a touch screen", () => {
       await expect(p4).toHaveAttribute("contenteditable", "false");
       await expect(view(page).locator(".sidebar")).toBeVisible();
       await view(page).getByRole("tab", { name: /^To send/ }).tap();
-      await expect(view(page).locator(".change").last()).toContainText("insert “ Then\nparty” after “Q3.” in p4");
+      await expect(view(page).locator(".change").last().locator(".mini-ins")).toHaveText(" Then ↵ party");
     });
   });
 });
 
 test.describe("in a narrow canvas panel", () => {
+  test.use({ viewport: { width: 1360, height: 900 } });
+
   test("the list is one slim bar of counts and Send, which opens as a sheet and folds again", async ({ page }) => {
     const conversation = await startWithTheAgent(page);
     await tool(conversation, "app_open", { app: "google-docs", file: "narrow.gdoc" });

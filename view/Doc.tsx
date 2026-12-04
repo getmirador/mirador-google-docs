@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from "react";
 import { OBJECT_MARK, type Block, type Change, type List, type Paragraph, type ParagraphStyle, type Snapshot, type Tab, type TextLook } from "../shared/document.ts";
 import { listOf } from "../shared/operations.ts";
 import { editedText, unwritable } from "../shared/write.ts";
@@ -7,11 +7,15 @@ import { marksOf, piecesOf, restylesOf, styledRun, type Mark, type Piece, type R
 
 const TAGS: Record<string, "h1" | "h2" | "h3" | "h4" | "h5" | "h6"> = { TITLE: "h1", HEADING_1: "h1", HEADING_2: "h2", HEADING_3: "h3", HEADING_4: "h4", HEADING_5: "h5", HEADING_6: "h6" };
 
+export type FormatShortcut = "bold" | "italic" | "underline" | "link";
+
 interface Props {
   snapshot: Snapshot;
   changes: Change[];
   /** Whether the user can type in the doc now; a touch screen turns it on with Edit. */
   editable: boolean;
+  /** Clean preview mode: hides deleted diff text and shows proposed additions as prose. */
+  preview: boolean;
   focused: string | null;
   onFocus(id: string | null): void;
   /** Clicking marked text opens what marks it in the sidebar. */
@@ -20,11 +24,39 @@ interface Props {
   onWrite(block: string, text: string): boolean;
   /** The text of the paragraph the user is typing in, as it is now, or null once they leave it. */
   onTyping(block: string, text: string | null): void;
+  /** The user focused or blurred an editable paragraph. */
+  onFocusBlock?(block: string | null): void;
+  /** The user pressed ⌘B, ⌘I, ⌘U or ⌘K with text selected. */
+  onFormatShortcut?(kind: FormatShortcut): void;
+  /** The user clicked a paragraph that can't be typed in because of open suggestions. */
+  onLocked?(problem: string, suggestionId?: string): void;
+  /** The user clicked Ask agent on a read-only table. */
+  onAskTable?(tableId: string, rows: string[][]): void;
 }
 
 type Shared = Pick<Props, "focused" | "onFocus" | "onOpen">;
 
-function TextPiece({ piece, base, focused, onFocus, onOpen }: { piece: Extract<Piece, { kind: "text" }>; base: TextLook | undefined } & Shared) {
+/** Leaves contentEditable before opening a mark so review keys (J/K/A/D) work and narrow sheets unfold. */
+function openMark(event: MouseEvent<HTMLElement>, id: string, onOpen: (id: string) => void) {
+  if (!window.getSelection()?.isCollapsed) return;
+  event.stopPropagation();
+  const editableParent = event.currentTarget.closest<HTMLElement>("[contenteditable='true']");
+  if (editableParent && window.document.activeElement === editableParent) editableParent.blur();
+  onOpen(id);
+}
+
+function TextPiece({
+  piece,
+  base,
+  focused,
+  onFocus,
+  onOpen,
+  inPair = false,
+}: {
+  piece: Extract<Piece, { kind: "text" }>;
+  base: TextLook | undefined;
+  inPair?: boolean;
+} & Shared) {
   const { mark } = piece;
   if (mark?.mine && mark.kind === "deleted") return null;
   const run = styledRun(piece.run, mark?.style);
@@ -32,6 +64,7 @@ function TextPiece({ piece, base, focused, onFocus, onOpen }: { piece: Extract<P
   const opened = mark?.id ?? suggestions?.[0];
   const chip = run.chip;
   const look = runLook(run, base);
+  const isFocused = !inPair && (mark?.id === focused || (focused !== null && suggestions?.includes(focused)));
   const classes = [
     look.bold && "bold",
     look.italic && "italic",
@@ -45,8 +78,9 @@ function TextPiece({ piece, base, focused, onFocus, onOpen }: { piece: Extract<P
     run.restyled && "their-restyle",
     run.object && "object",
     mark && `mark-${mark.kind}`,
+    mark?.approved && !mark.mine && "approved",
     mark?.kind === "formatted" && mark.mine && "mine",
-    (mark?.id === focused || (focused !== null && suggestions?.includes(focused))) && "focused",
+    isFocused && "focused",
   ]
     .filter(Boolean)
     .join(" ");
@@ -56,15 +90,15 @@ function TextPiece({ piece, base, focused, onFocus, onOpen }: { piece: Extract<P
       className={classes || undefined}
       style={lookCss(look)}
       data-start={piece.start}
-      data-mark={mark?.id}
+      data-mark={inPair ? undefined : mark?.id}
       data-suggestions={suggestions?.join(" ")}
       data-object={run.object ? "" : undefined}
       data-places={run.object ? piece.text.length : undefined}
       contentEditable={run.object ? false : undefined}
       title={run.link ?? chip?.url}
-      onClick={opened ? () => onOpen(opened) : undefined}
-      onMouseEnter={mark && (() => onFocus(mark.id))}
-      onMouseLeave={mark && (() => onFocus(null))}
+      onClick={opened ? (event) => openMark(event, opened, onOpen) : undefined}
+      onMouseEnter={!inPair && mark ? () => onFocus(mark.id) : undefined}
+      onMouseLeave={!inPair && mark ? () => onFocus(null) : undefined}
     >
       {text}
     </span>
@@ -72,19 +106,64 @@ function TextPiece({ piece, base, focused, onFocus, onOpen }: { piece: Extract<P
 }
 
 /** A change's added text: the agent's can't be typed in, the user's own reads as already written. */
-function AddedPiece({ mark, text, focused, onOpen }: { mark: Mark; text: string } & Pick<Props, "focused" | "onOpen">) {
-  const className = ["added", mark.mine && "mine", mark.id === focused && "focused"].filter(Boolean).join(" ");
+function AddedPiece({
+  mark,
+  text,
+  focused,
+  onFocus,
+  onOpen,
+  inPair = false,
+}: {
+  mark: Mark;
+  text: string;
+  inPair?: boolean;
+} & Shared) {
+  const className = ["added", mark.mine && "mine", mark.approved && !mark.mine && "approved", !inPair && mark.id === focused && "focused"].filter(Boolean).join(" ");
   if (mark.mine)
     return (
-      <span className={className} data-mark={mark.id} onClick={() => onOpen(mark.id)}>
+      <span className={className} data-mark={mark.id} onClick={(event) => openMark(event, mark.id, onOpen)}>
         {text}
       </span>
     );
   return (
-    <ins className={className} data-mark={mark.id} contentEditable={false} onClick={() => onOpen(mark.id)}>
+    <ins
+      className={className}
+      data-mark={inPair ? undefined : mark.id}
+      contentEditable={false}
+      onClick={(event) => openMark(event, mark.id, onOpen)}
+      onMouseEnter={!inPair ? () => onFocus(mark.id) : undefined}
+      onMouseLeave={!inPair ? () => onFocus(null) : undefined}
+    >
       {text}
     </ins>
   );
+}
+
+type RenderNode =
+  | { kind: "pair"; deleted: Extract<Piece, { kind: "text" }>; added: Extract<Piece, { kind: "added" }>; mark: Mark }
+  | { kind: "piece"; piece: Piece };
+
+/** Groups an agent's replace (deleted span immediately followed by its added span) so focus outlines them as one unit. */
+function groupedPieces(pieces: Piece[]): RenderNode[] {
+  const nodes: RenderNode[] = [];
+  for (let index = 0; index < pieces.length; index++) {
+    const current = pieces[index]!;
+    const next = pieces[index + 1];
+    if (
+      current.kind === "text" &&
+      current.mark?.kind === "deleted" &&
+      !current.mark.mine &&
+      next?.kind === "added" &&
+      !next.mark.mine &&
+      next.mark.id === current.mark.id
+    ) {
+      nodes.push({ kind: "pair", deleted: current, added: next, mark: current.mark });
+      index++;
+    } else {
+      nodes.push({ kind: "piece", piece: current });
+    }
+  }
+  return nodes;
 }
 
 /** After a line break at the end of a paragraph, the caret has nowhere to go but before it; this gives it a place after it. */
@@ -151,7 +230,7 @@ function stepAcrossParagraphs(event: KeyboardEvent) {
   });
 }
 
-/** Formatting such as ⌘B would only look made in the page: the box's buttons make it a change instead. */
+/** Formatting such as ⌘B would only look made in the page: we prevent browser DOM edits and turn shortcuts into changes instead. */
 function refuseFormatting(event: InputEvent) {
   if (event.inputType.startsWith("format")) event.preventDefault();
 }
@@ -169,6 +248,9 @@ function breakLineOnEnter(event: InputEvent) {
   range.insertNode(lineBreak);
   selection!.collapse(lineBreak, lineBreak.length);
 }
+
+const firstSuggestionIn = (paragraph: Paragraph): string | undefined =>
+  paragraph.restyled?.[0] ?? paragraph.runs.find((run) => run.inserted?.[0] || run.deleted?.[0] || run.restyled?.[0])?.inserted?.[0] ?? paragraph.runs.find((run) => run.deleted?.[0])?.deleted?.[0] ?? paragraph.runs.find((run) => run.restyled?.[0])?.restyled?.[0];
 
 interface ParagraphProps extends Shared {
   paragraph: Paragraph;
@@ -189,16 +271,17 @@ interface ParagraphProps extends Shared {
   onLeave(block: string, wrote: boolean): void;
   onWrite: Props["onWrite"];
   onTyping: Props["onTyping"];
+  onLocked: Props["onLocked"];
 }
 
 /** While the user types in a paragraph, and until the doc shows what they wrote, React leaves it alone: the text they typed is in the page, not in its pieces. */
 const ParagraphView = memo(
-  function ParagraphView({ paragraph, styles, marks, written, restyle, number, editable, focused, onFocus, onOpen, onEditing, onLeave, onWrite, onTyping }: ParagraphProps) {
+  function ParagraphView({ paragraph, styles, marks, written, restyle, number, editable, focused, onFocus, onOpen, onEditing, onLeave, onWrite, onTyping, onLocked }: ParagraphProps) {
     const style = restyle?.style ?? paragraph.style;
     const base = styles?.[style as ParagraphStyle];
     const list = restyle?.list ?? listOf(paragraph);
     const Tag = TAGS[style] ?? "p";
-    const pieces = piecesOf(paragraph, marks);
+    const nodes = groupedPieces(piecesOf(paragraph, marks));
     const problem = editable ? unwritable(paragraph) : null;
     const writable = editable && !problem;
     const opened = restyle?.id ?? paragraph.restyled?.[0];
@@ -209,9 +292,11 @@ const ParagraphView = memo(
         list === "numbered" && "numbered",
         restyle && "restyled",
         restyle?.mine && "mine",
+        restyle?.approved && !restyle.mine && "approved",
         paragraph.restyled && "their-paragraph-restyle",
-        (focused !== null && (restyle?.id === focused || paragraph.restyled?.includes(focused))) && "focused",
+        focused !== null && (restyle?.id === focused || paragraph.restyled?.includes(focused)) && "focused",
         writable && "writable",
+        problem && "locked",
       ]
         .filter(Boolean)
         .join(" ") || undefined;
@@ -219,6 +304,15 @@ const ParagraphView = memo(
       onTyping(paragraph.id, null);
       const text = typedText(event.currentTarget);
       onLeave(paragraph.id, text !== written && onWrite(paragraph.id, text));
+    };
+    const handleClick = (event: MouseEvent<HTMLElement>) => {
+      if (opened && event.target === event.currentTarget) {
+        openMark(event, opened, onOpen);
+        return;
+      }
+      if (problem && onLocked && window.getSelection()?.isCollapsed) {
+        onLocked(problem, firstSuggestionIn(paragraph));
+      }
     };
     return (
       <Tag
@@ -230,35 +324,86 @@ const ParagraphView = memo(
         style={{ ...lookCss(base), ...(list !== "none" && { marginInlineStart: `${1.5 + (paragraph.bullet?.nesting ?? 0) * 1.5}em` }) }}
         contentEditable={writable}
         suppressContentEditableWarning
-        spellCheck={false}
+        spellCheck={writable}
         title={problem ?? undefined}
-        onClick={opened ? (event) => event.target === event.currentTarget && onOpen(opened) : undefined}
-        onFocus={() => onEditing(paragraph.id)}
+        onClick={opened || problem ? handleClick : undefined}
+        onFocus={writable ? () => onEditing(paragraph.id) : undefined}
         onBlur={writable ? leave : undefined}
         onInput={writable ? (event) => onTyping(paragraph.id, typedText(event.currentTarget)) : undefined}
       >
-        {pieces.map((piece, index) => (piece.kind === "text" ? <TextPiece key={index} piece={piece} base={base} focused={focused} onFocus={onFocus} onOpen={onOpen} /> : <AddedPiece key={index} mark={piece.mark} text={piece.text} focused={focused} onOpen={onOpen} />))}
-        {paragraph.text === "" && pieces.length === 0 && <br />}
+        {nodes.map((node, index) => {
+          if (node.kind === "pair") {
+            const pairClasses = ["diff-pair", node.mark.approved && "approved", node.mark.id === focused && "focused"].filter(Boolean).join(" ");
+            return (
+              <span
+                key={index}
+                className={pairClasses}
+                data-mark={node.mark.id}
+                onMouseEnter={() => onFocus(node.mark.id)}
+                onMouseLeave={() => onFocus(null)}
+              >
+                <TextPiece piece={node.deleted} base={base} focused={focused} onFocus={onFocus} onOpen={onOpen} inPair />
+                <AddedPiece mark={node.added.mark} text={node.added.text} focused={focused} onFocus={onFocus} onOpen={onOpen} inPair />
+              </span>
+            );
+          }
+          return node.piece.kind === "text" ? (
+            <TextPiece key={index} piece={node.piece} base={base} focused={focused} onFocus={onFocus} onOpen={onOpen} />
+          ) : (
+            <AddedPiece key={index} mark={node.piece.mark} text={node.piece.text} focused={focused} onFocus={onFocus} onOpen={onOpen} />
+          );
+        })}
+        {paragraph.text === "" && nodes.length === 0 && <br />}
       </Tag>
     );
   },
   (before, after) => (before.editing || before.settling) && (after.editing || after.settling),
 );
 
-function BlockView({ block, ...rest }: { block: Block; marks: Map<string, Mark[]>; written: (paragraph: Paragraph) => string; restyles: Map<string, Restyle>; numbers: Map<string, number>; editing: string | null; settling: string[]; editable: boolean; styles?: Partial<Record<ParagraphStyle, TextLook>>; onEditing(block: string): void; onLeave: ParagraphProps["onLeave"]; onWrite: Props["onWrite"]; onTyping: Props["onTyping"] } & Shared) {
+function BlockView({
+  block,
+  onAskTable,
+  ...rest
+}: {
+  block: Block;
+  marks: Map<string, Mark[]>;
+  written: (paragraph: Paragraph) => string;
+  restyles: Map<string, Restyle>;
+  numbers: Map<string, number>;
+  editing: string | null;
+  settling: string[];
+  editable: boolean;
+  styles?: Partial<Record<ParagraphStyle, TextLook>>;
+  onEditing(block: string): void;
+  onLeave: ParagraphProps["onLeave"];
+  onWrite: Props["onWrite"];
+  onTyping: Props["onTyping"];
+  onLocked: Props["onLocked"];
+  onAskTable: Props["onAskTable"];
+} & Shared) {
   if (block.kind === "table")
     return (
-      <table data-block={block.id}>
-        <tbody>
-          {block.rows.map((row, index) => (
-            <tr key={index}>
-              {row.map((cell, column) => (
-                <td key={column}>{cell}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-wrap">
+        <div className="table-bar">
+          <span className="quiet">Table (read-only)</span>
+          {onAskTable && (
+            <button type="button" className="table-ask" onClick={() => onAskTable(block.id, block.rows)}>
+              Ask agent about table
+            </button>
+          )}
+        </div>
+        <table data-block={block.id}>
+          <tbody>
+            {block.rows.map((row, index) => (
+              <tr key={index}>
+                {row.map((cell, column) => (
+                  <td key={column}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     );
   const { marks, written, restyles, numbers, editing, settling, styles, ...shared } = rest;
   return <ParagraphView paragraph={block} styles={styles} marks={marks.get(block.id) ?? []} written={written(block)} restyle={restyles.get(block.id)} number={numbers.get(block.id)} editing={editing === block.id} settling={settling.includes(block.id)} {...shared} />;
@@ -284,8 +429,10 @@ function numbersOf(tab: Tab, listAfterChanges: (paragraph: Paragraph) => List, n
   return numbers;
 }
 
+const FORMAT_KEYS: Record<string, FormatShortcut> = { b: "bold", i: "italic", u: "underline", k: "link" };
+
 /** The doc as Google shows it, with the pending changes and the open threads marked in its text; the user types into its paragraphs. */
-export function Doc({ snapshot, changes, editable, focused, onFocus, onOpen, onWrite, onTyping }: Props) {
+export function Doc({ snapshot, changes, editable, preview, focused, onFocus, onOpen, onWrite, onTyping, onFocusBlock, onFormatShortcut, onLocked, onAskTable }: Props) {
   const marks = useMemo(() => marksOf(snapshot, changes), [snapshot, changes]);
   const restyles = useMemo(() => restylesOf(snapshot, changes), [snapshot, changes]);
   const numbers = useMemo(() => {
@@ -293,12 +440,25 @@ export function Doc({ snapshot, changes, editable, focused, onFocus, onOpen, onW
     return snapshot.tabs.reduce((numbers, tab) => numbersOf(tab, listAfterChanges, numbers), new Map<string, number>());
   }, [snapshot, restyles]);
   const page = useRef<HTMLElement>(null);
+  const shortcutRef = useRef(onFormatShortcut);
+  shortcutRef.current = onFormatShortcut;
   useEffect(() => {
     const article = page.current!;
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      const shortcut = FORMAT_KEYS[event.key.toLowerCase()];
+      if (!shortcut) return;
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed) return;
+      event.preventDefault();
+      shortcutRef.current?.(shortcut);
+    };
     article.addEventListener("beforeinput", breakLineOnEnter);
     article.addEventListener("beforeinput", refuseFormatting);
     article.addEventListener("keydown", stepAcrossParagraphs);
+    article.addEventListener("keydown", handleShortcut);
     return () => {
+      article.removeEventListener("keydown", handleShortcut);
       article.removeEventListener("keydown", stepAcrossParagraphs);
       article.removeEventListener("beforeinput", breakLineOnEnter);
       article.removeEventListener("beforeinput", refuseFormatting);
@@ -316,18 +476,43 @@ export function Doc({ snapshot, changes, editable, focused, onFocus, onOpen, onW
     setSettling((blocks) => blocks.filter((block) => !settled.includes(block)));
   }, [snapshot, changes]);
   const written = (paragraph: Paragraph) => editedText(paragraph.text, (marks.get(paragraph.id) ?? []).filter(({ mine, kind }) => mine && kind !== "formatted").map(editOfMark));
+  const startEditing = (block: string) => {
+    setEditing(block);
+    onFocusBlock?.(block);
+  };
   const leave = (block: string, wrote: boolean) => {
     setEditing(null);
+    onFocusBlock?.(null);
     if (wrote) setSettling((blocks) => [...blocks, block]);
     else redraw([block]);
   };
   return (
-    <article className="page" ref={page}>
+    <article className={preview ? "page preview" : "page"} ref={page}>
       {snapshot.tabs.map((tab) => (
         <section key={tab.id} data-tab={tab.id}>
           {snapshot.tabs.length > 1 && <div className="tab-title">{tab.title}</div>}
           {tab.blocks.map((block) => (
-            <BlockView key={`${block.id}:${drawn[block.id] ?? 0}`} block={block} styles={tab.styles} marks={marks} written={written} restyles={restyles} numbers={numbers} editing={editing} settling={settling} editable={editable} onEditing={setEditing} onLeave={leave} onWrite={onWrite} onTyping={onTyping} focused={focused} onFocus={onFocus} onOpen={onOpen} />
+            <BlockView
+              key={`${block.id}:${drawn[block.id] ?? 0}`}
+              block={block}
+              styles={tab.styles}
+              marks={marks}
+              written={written}
+              restyles={restyles}
+              numbers={numbers}
+              editing={editing}
+              settling={settling}
+              editable={editable}
+              onEditing={startEditing}
+              onLeave={leave}
+              onWrite={onWrite}
+              onTyping={onTyping}
+              onLocked={onLocked}
+              onAskTable={onAskTable}
+              focused={focused}
+              onFocus={onFocus}
+              onOpen={onOpen}
+            />
           ))}
         </section>
       ))}

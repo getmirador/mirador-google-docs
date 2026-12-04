@@ -2,8 +2,24 @@
   "name": "google-docs",
   "title": "Google Docs",
   "icon": "icon.svg",
+  "tagline": "The agent proposes edits, formatting and comments on a Google Doc; you approve what goes in as suggestions.",
+  "description": "Edit Google Docs with the agent in a canvas tab: it proposes text edits, formatting, headings, lists, comments and suggestion decisions; you edit directly, approve each change, and Send puts them into Google Docs as suggestions.",
   "version": "1.1.4",
   "api": 4,
+  "screenshots": [
+    {
+      "path": "screenshots/proposed-changes.png",
+      "caption": "Proposed text edits and replies show inline in the doc and wait for approval beside it"
+    },
+    {
+      "path": "screenshots/ask-the-agent.png",
+      "caption": "Select text to format it, comment on it, or ask the agent to rewrite it"
+    },
+    {
+      "path": "screenshots/comment-thread.png",
+      "caption": "Comment threads stay linked to their quotes so you or the agent can reply and resolve them"
+    }
+  ],
   "app": {
     "host": "mirador/host.ts",
     "view": "dist/view.js"

@@ -10,6 +10,8 @@ export interface Mark {
   id: string;
   /** The user's own edit of the text, which the view shows as already made, so they type on in it. */
   mine?: true;
+  /** Whether the pending change is approved to send. */
+  approved?: boolean;
   /** Text the change would add there, shown but not part of the paragraph's text. */
   added?: { text: string; at: number };
   /** The style a format change gives the text, which the view shows as already given. */
@@ -20,13 +22,14 @@ export interface Mark {
 export interface Restyle {
   id: string;
   mine: boolean;
+  approved: boolean;
   style?: ParagraphStyle;
   list?: List;
 }
 
 function markOf(change: Change, start: number, end: number): Mark {
   const mark = textMarkOf(change, start, end);
-  return change.by === "you" && mark.kind !== "commented" ? { ...mark, mine: true } : mark;
+  return { ...mark, approved: change.approved, ...(change.by === "you" && mark.kind !== "commented" && { mine: true as const }) };
 }
 
 function textMarkOf(change: Change, start: number, end: number): Mark {
@@ -76,7 +79,7 @@ export function restylesOf(snapshot: Snapshot, changes: Change[]): Map<string, R
   for (const change of changes) {
     if (change.kind !== "paragraph") continue;
     const found = locate(change.anchor, snapshot);
-    if (!("problem" in found) && !restyles.has(found.paragraph.id)) restyles.set(found.paragraph.id, { id: change.id, mine: change.by === "you", ...(change.style && { style: change.style }), ...(change.list && { list: change.list }) });
+    if (!("problem" in found) && !restyles.has(found.paragraph.id)) restyles.set(found.paragraph.id, { id: change.id, mine: change.by === "you", approved: change.approved, ...(change.style && { style: change.style }), ...(change.list && { list: change.list }) });
   }
   return restyles;
 }

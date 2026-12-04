@@ -209,7 +209,7 @@ export function shownParagraph(snapshot: Snapshot, changes: Change[], block: str
 }
 
 /** What a button of the selection box asks for. */
-export type BoxRequest = { toggle: "bold" | "italic" } | { link: string | null } | { paragraph: { style: ParagraphStyle } | { list: List } };
+export type BoxRequest = { toggle: "bold" | "italic" | "underline" | "strikethrough" } | { link: string | null } | { paragraph: { style: ParagraphStyle } | { list: List } };
 
 /**
  * The user's operations a selection box button makes for the selected text, leaving out what already is that way, or
