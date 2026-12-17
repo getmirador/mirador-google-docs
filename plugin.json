@@ -4,7 +4,7 @@
   "icon": "icon.svg",
   "tagline": "The agent proposes edits, formatting and comments on a Google Doc; you approve what goes in as suggestions.",
   "description": "Edit Google Docs with the agent in a canvas tab: it proposes text edits, formatting, headings, lists, comments and suggestion decisions; you edit directly, approve each change, and Send puts them into Google Docs as suggestions.",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "api": 4,
   "screenshots": [
     {
